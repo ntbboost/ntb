@@ -27,7 +27,6 @@ canvas{max-width:100%;height:auto;margin-top:16px;border:1px solid var(--line)}
 const CLIENTS = {
 /*CLIENTS_START*/
 "demo":{"name":"Demo Salon","offer":"Demo offer","insta":"instagram","phone":"","wa":"","tg":"","review":"","map":"","dp":""},
-"demo-salon-glow":{"name":"Demo Salon Glow","offer":"","insta":"","phone":"","wa":"","tg":"","review":"","map":"","dp":""},
 /*CLIENTS_END*/
 };
 /* ================================================================= */
@@ -130,10 +129,41 @@ async function shrink(file) {
   return cv.toDataURL("image/jpeg", 0.8);
 }
 
-const store = {
-  get() { try { return localStorage.getItem("base") || ""; } catch { return ""; } },
-  set(v) { try { localStorage.setItem("base", v); } catch {} }
+const keep = {
+  get(k) { try { return localStorage.getItem(k) || ""; } catch { return ""; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch {} }
 };
+
+async function saveToGitHub(token, root, id, line, isNew) {
+  const u = new URL(root);
+  if (!u.hostname.endsWith(".github.io")) throw new Error("Address username.github.io wala hona chahiye.");
+  const owner = u.hostname.split(".")[0], parts = u.pathname.split("/").filter(Boolean);
+  const path = parts.length && parts.at(-1).endsWith(".html") ? parts.pop() : "index.html";
+  const api = `https://api.github.com/repos/${owner}/${parts[0] || u.hostname}`;
+  const call = async (url, opts = {}) => {
+    const r = await fetch(api + url, { cache: "no-store", ...opts,
+      headers: { Authorization: "Bearer " + token, Accept: "application/vnd.github+json" } });
+    if (r.ok) return r.json();
+    const why = { 401: "Token galat ya expire ho gaya.", 403: "Token ko Contents: Read and write permission do.",
+      404: "Repo ya file nahi mili. Address aur token ka repo check karo.", 409: "File abhi badli hai. Dobara Save dabao." };
+    throw new Error(why[r.status] || "GitHub error " + r.status);
+  };
+  const { sha } = await call("/contents/" + path);
+  const blob = await call("/git/blobs/" + sha);   // 1 MB se badi file bhi aa jati hai
+  const text = new TextDecoder().decode(Uint8Array.from(atob(blob.content.replace(/\s/g, "")), ch => ch.charCodeAt(0)));
+  const start = "/*CLIENTS_" + "START*/", end = "/*CLIENTS_" + "END*/";
+  const a = text.indexOf(start), b = text.indexOf(end);
+  if (a < 0 || b < a) throw new Error("GitHub wali file me CLIENTS markers nahi mile.");
+  const rows = text.slice(a + start.length, b).split("\n").map(r => r.trim()).filter(Boolean);
+  const key = JSON.stringify(id) + ":";
+  if (isNew && rows.some(r => r.startsWith(key))) throw new Error("Ye Client ID pehle se hai. Page refresh karo.");
+  const next = text.slice(0, a + start.length) + "\n" +
+    [...rows.filter(r => !r.startsWith(key)), line].join("\n") + "\n" + text.slice(b);
+  let bin = "";
+  for (const byte of new TextEncoder().encode(next)) bin += String.fromCharCode(byte);
+  await call("/contents/" + path, { method: "PUT",
+    body: JSON.stringify({ message: "client: " + id, content: btoa(bin), sha }) });
+}
 
 function generator() {
   el("h1", { textContent: "QR card generator" });
@@ -141,7 +171,7 @@ function generator() {
   const pick = el("select");
   for (const s of ["", ...Object.keys(CLIENTS)]) el("option", { value: s, textContent: s || "Naya client" }, pick);
   el("label", { textContent: "Hosted page ka address (https://...) *" });
-  const base = el("input", { value: location.protocol === "https:" ? location.origin + location.pathname : store.get() });
+  const base = el("input", { value: location.protocol === "https:" ? location.origin + location.pathname : keep.get("base") });
   const inputs = {};
   for (const [key, text] of FIELDS) { el("label", { textContent: text }); inputs[key] = el("input"); }
   el("label", { textContent: "Client ID (card chhapne ke baad mat badlo) *" });
@@ -172,16 +202,29 @@ function generator() {
       for (const k of ["wa", "tg", "review", "map"])
         if (c[k] && !safeUrl(c[k])) throw new Error("Link https:// se shuru hona chahiye: " + c[k]);
       if (file.files[0]) dp = await shrink(file.files[0]);
-      c.dp = dp; store.set(root);
+      c.dp = dp; keep.set("base", root);
       const url = root + "?c=" + id, img = await loadImg(dp);
 
-      el("p", { textContent: "1. Ye line CLIENTS block me paste karo (purani ho to replace karo):" }, out);
-      const line = el("textarea", { rows: 4, readOnly: true, value: JSON.stringify(id) + ":" + JSON.stringify(c) + "," }, out);
-      el("button", { textContent: "Line copy karo", onclick: async () => {
-        try { await navigator.clipboard.writeText(line.value); msg.textContent = "Copy ho gayi."; }
-        catch { line.select(); msg.textContent = "Text select ho gaya, khud copy karo."; }
-      } }, out);
-      el("p", { textContent: "2. GitHub pe upload karke card download karo. QR: " + url }, out);
+      const line = JSON.stringify(id) + ":" + JSON.stringify(c) + ",";
+      el("label", { textContent: "GitHub token (sirf pehli baar, is browser me save rahega)" }, out);
+      const token = el("input", { type: "password", value: keep.get("ghToken"), autocomplete: "off" }, out);
+      const save = el("button", { textContent: "GitHub pe save karo" }, out);
+      const status = el("p", {}, out);
+      save.onclick = async () => {
+        const t = token.value.trim();
+        if (!t) { status.textContent = "Token daalo."; return; }
+        save.disabled = true; status.textContent = "Save ho raha hai...";
+        try {
+          await saveToGitHub(t, root, id, line, !Object.hasOwn(CLIENTS, id));
+          keep.set("ghToken", t);
+          if (!Object.hasOwn(CLIENTS, id)) el("option", { value: id, textContent: id }, pick);
+          CLIENTS[id] = c; pick.value = id;
+          status.textContent = "Save ho gaya. 1-2 minute baad QR scan karo: " + url;
+        } catch (e) { console.error(e); status.textContent = e.message; }
+        save.disabled = false;
+      };
+      el("button", { textContent: "Token is browser se hatao", onclick: () => {
+        keep.set("ghToken", ""); token.value = ""; status.textContent = "Token hata diya."; } }, out);
       for (const [standee, title] of [[false, "card"], [true, "standee"]]) {
         const cv = el("canvas", {}, out);
         draw(cv, c, img, url, standee);
