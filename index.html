@@ -165,8 +165,62 @@ async function saveToGitHub(token, root, id, line, isNew) {
     body: JSON.stringify({ message: "client: " + id, content: btoa(bin), sha }) });
 }
 
+const EXTRA = [
+  ["type","Business kis type ka hai *"],["area","Area aur city *"],["address","Poora address"],
+  ["sell","Kya bechte ho / 3 khaas baatein *"],["valid","Offer kab tak valid hai"],["lang","Reel ki language (Hinglish, Hindi, Gujarati...)"]
+];
+
+function clientForm(to) {
+  el("h1", { textContent: "Apne business ki details bharo" });
+  const inputs = {};
+  for (const [key, text] of [...FIELDS, ...EXTRA]) { el("label", { textContent: text }); inputs[key] = el("input"); }
+  const box = el("label", { textContent: " Mere photos, logo aur offer reel aur QR page me use karne ki permission hai." });
+  const ok = box.insertBefore(Object.assign(document.createElement("input"), { type: "checkbox" }), box.firstChild);
+  ok.style.width = "auto";
+  const send = el("button", { textContent: "WhatsApp pe bhejo" });
+  const msg = el("p");
+  send.onclick = () => {
+    const d = {};
+    for (const key in inputs) if (inputs[key].value.trim()) d[key] = inputs[key].value.trim();
+    if (["name", "type", "area", "sell"].some(k => !d[k])) { msg.textContent = "* wale box bharo."; return; }
+    if (!ok.checked) { msg.textContent = "Permission wale box pe tick karo."; return; }
+    d.permission = "haan";
+    msg.textContent = "WhatsApp khulega, Send dabao. Phir logo aur 4-6 photos usi chat me bhejo.";
+    location.href = "https://wa.me/" + to + "?text=" + encodeURIComponent("NTB form\n" + JSON.stringify(d));
+  };
+}
+
+const prompt = d => `Make a vertical reel: 1080x1920, 30 fps, 30-40 seconds, MP4 with sound.
+BUSINESS: ${d.name}, ${d.type || ""}, ${d.area || ""}
+SELLS: ${d.sell || ""}
+OFFER: ${d.offer || "no offer"} ${d.valid ? "(valid till " + d.valid + ")" : ""}
+CONTACT: ${d.phone || ""} ${d.address || ""}
+LANGUAGE: ${d.lang || "simple Hinglish, Roman script"}
+Use only these facts and my uploaded photos and logo. Do not invent prices, reviews, ratings or claims.
+SCENES: hook (first 2 sec), problem, solution, 3 highlights, offer, contact, end card.
+STYLE: colours matched to the business, different layout in every scene, something moves every second, no grid lines.
+CAPTIONS: word-by-word, synced, clear of Instagram buttons.
+END CARD: "${d.name} ko follow karo aur reel save karo." Small text: "Reel by @ntbboost".
+First show only the voiceover script with timings. Wait for my OK.`;
+
 function generator() {
   el("h1", { textContent: "QR card generator" });
+  el("label", { textContent: "Door wale client ke liye: tumhara WhatsApp number" });
+  const mine = el("input", { value: keep.get("mine") });
+  const share = el("button", { textContent: "Client form ka link copy karo" });
+  const shareMsg = el("p");
+  share.onclick = async () => {
+    const n = digits(mine.value), here = location.origin + location.pathname;
+    if (!n) { shareMsg.textContent = "Apna 10 digit number daalo."; return; }
+    keep.set("mine", mine.value);
+    const link = here + "?form=" + n;
+    try { await navigator.clipboard.writeText(link); shareMsg.textContent = "Copy ho gaya: " + link; }
+    catch { shareMsg.textContent = link; }
+  };
+  el("label", { textContent: "Client ka WhatsApp message yahan paste karo" });
+  const paste = el("textarea", { rows: 3 });
+  const fill = el("button", { textContent: "Form apne aap bharo" });
+  const promptOut = el("div");
   el("label", { textContent: "Saved client edit karo" });
   const pick = el("select");
   for (const s of ["", ...Object.keys(CLIENTS)]) el("option", { value: s, textContent: s || "Naya client" }, pick);
@@ -187,6 +241,21 @@ function generator() {
     const c = CLIENTS[pick.value] || {};
     for (const [key] of FIELDS) inputs[key].value = c[key] || "";
     slug.value = pick.value; dp = c.dp || ""; file.value = ""; out.replaceChildren(); msg.textContent = "";
+  };
+
+  fill.onclick = () => {
+    promptOut.replaceChildren();
+    let d;
+    try {
+      d = JSON.parse(paste.value.slice(paste.value.indexOf("{"), paste.value.lastIndexOf("}") + 1));
+      if (typeof d.name !== "string") throw new Error("name missing");
+    } catch (e) { console.error(e); el("p", { textContent: "Message poora copy karke paste karo." }, promptOut); return; }
+    pick.value = ""; pick.onchange();
+    for (const [key] of FIELDS) inputs[key].value = String(d[key] || "");
+    slug.value = slugify(d.name);
+    el("label", { textContent: "Gemini prompt (copy karo, photos saath upload karo)" }, promptOut);
+    const area = el("textarea", { rows: 8, value: prompt(d) }, promptOut);
+    el("button", { textContent: "Prompt copy karo", onclick: () => { area.select(); navigator.clipboard?.writeText(area.value); } }, promptOut);
   };
 
   make.onclick = async () => {
@@ -236,7 +305,9 @@ function generator() {
 }
 
 const id = new URLSearchParams(location.search).get("c");
-if (id === null) generator();
+const form = new URLSearchParams(location.search).get("form");
+if (form !== null && digits(form)) clientForm(digits(form));
+else if (id === null) generator();
 else if (Object.hasOwn(CLIENTS, id)) clientPage(CLIENTS[id]);
 else el("h1", { textContent: "Ye page abhi available nahi hai." });
 </script>
